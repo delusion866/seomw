@@ -414,7 +414,7 @@ const Net = {
     this.spawn = [(team.indexOf(Chat.id) - (team.length - 1) / 2) * 2, 0, role === 'tag' ? 12 : 0];
     P.pos = this.spawn.slice(); P.yaw = 0; P.vel = [0, 0, 0];
     this.last = {}; this.foes = {}; this.until = {};
-    this.m = { hp: {}, inv: {}, wait: 3, left: 180 };
+    this.shrinking = false; this.m = { hp: {}, inv: {}, wait: 3, left: 180 };
     for (const i in roles) if (roles[i] === 'run') this.m.hp[i] = 3;
     this.t0 = performance.now() + 3000;
     setTimeout(() => { Input.lockFailed = false; }, 400);
@@ -437,10 +437,11 @@ const Net = {
   },
   hud() {
     const m = this.m, tag = this.role === 'tag', hp = m.hp[Chat.id];
+    if (!this.shrinking && m.left <= 150) { this.shrinking = true; UI.banner('壁', '방벽 축소', 'red'); SFX.play('taiko'); }
     const cd = Math.ceil((this.kReady - performance.now()) / 1000);
     this.kbtn().style.opacity = cd > 0 ? 0.4 : 1;
     const me = tag ? `술래 · 쿠나이 ${cd > 0 ? cd + '초' : '준비 (T)'}` : hp > 0 ? `도망자 ${'♥'.repeat(hp)}${m.inv[Chat.id] > 0 ? ' 무적' : ''}` : '탈락 (관전)';
-    document.getElementById('taghud').textContent = !this.on ? '' : `${me}${this.bare() && hp > 0 ? ' · 검 파괴(방어 불가)' : ''} · ${Math.ceil(m.left)}초 · 생존 도망자 ${this.alive()}명${m.left <= 20 ? ' · 술래 2배속' : ''}${m.wait > 0 ? ' · 술래 출발까지 ' + Math.ceil(m.wait) : ''}${Input.locked || !matchMedia('(pointer:fine)').matches ? '' : ' · 화면 클릭'}`;
+    document.getElementById('taghud').textContent = !this.on ? '' : `${me}${this.bare() && hp > 0 ? ' · 검 파괴(방어 불가)' : ''} · ${Math.ceil(m.left)}초 · 생존 도망자 ${this.alive()}명 · 방벽 ${Math.round(this.zone() * 2)}m${m.left <= 20 ? ' · 술래 2배속' : ''}${m.wait > 0 ? ' · 술래 출발까지 ' + Math.ceil(m.wait) : ''}${Input.locked || !matchMedia('(pointer:fine)').matches ? '' : ' · 화면 클릭'}`;
   },
   recv(d, from) {
     if (['chat', 'nick', 'nickRes', 'users'].includes(d.t)) Chat.recv(d, from);
@@ -555,6 +556,8 @@ const Net = {
     this.lobby(win === this.roles[Chat.id] ? '승리!' : '패배…');
   },
   // last 20 seconds: taggers move, swing and grapple twice as fast
+  // 방벽 반경: 남은 150초부터 줄어 20초에 18m
+  zone() { return this.on && this.m ? 18 + (ARENA - 18) * clamp((this.m.left - 20) / 130, 0, 1) : ARENA; },
   boost() { return this.on && this.role === 'tag' && this.m.left <= 20 ? 2 : 1; },
   broken() { return this.on && this.role === 'run'; },
   pad(hide) { document.querySelector('#pad [data-act=attack]').style.display = hide ? 'none' : ''; },
@@ -3706,21 +3709,22 @@ uniform mat4 uViewProj;
 out vec2 vUv; out vec3 vPos;
 void main(){ vUv = aUv; vPos = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); }`, `
 in vec2 vUv; in vec3 vPos;
-uniform vec3 uCam; uniform float uTime;
+uniform vec3 uCam; uniform float uTime; uniform float uBoost;
 out vec4 o;
 void main(){
   float near = 1.0 - smoothstep(3.0, 28.0, distance(vPos, uCam));
   float stripe = smoothstep(0.86, 0.93, fract((vUv.x + vUv.y) / 2.4 - uTime * 0.25));
   float fade = 1.0 - smoothstep(35.0, 60.0, vPos.y);
-  o = vec4(0.25, 0.65, 1.2, (0.012 + near * (0.03 + stripe * 0.06)) * fade);
+  o = vec4(0.25, 0.65, 1.2, (0.012 + near * (0.03 + stripe * 0.06)) * fade * uBoost);
 }`), vao: gl.createVertexArray(), buf: gl.createBuffer(), arena: 0 };
   }
   const B = BARRIER;
   gl.bindVertexArray(B.vao);
   gl.bindBuffer(gl.ARRAY_BUFFER, B.buf);
-  if (B.arena !== ARENA) {
-    B.arena = ARENA;
-    const e = ARENA + 0.7, data = [];
+  const zone = Net.zone();
+  if (B.arena !== zone) {
+    B.arena = zone;
+    const e = zone + 0.7, data = [];
     for (const [ax, az, bx, bz] of [[-e, -e, e, -e], [e, -e, e, e], [e, e, -e, e], [-e, e, -e, -e]]) {
       const A = [ax, 0, az, 0, 0], C = [bx, 0, bz, 2 * e, 0], A1 = [ax, 60, az, 0, 60], C1 = [bx, 60, bz, 2 * e, 60];
       data.push(...A, ...C, ...A1, ...A1, ...C, ...C1);
@@ -3735,6 +3739,7 @@ void main(){
   gl.uniformMatrix4fv(B.prog.u('uViewProj'), false, frame.viewProj);
   gl.uniform3fv(B.prog.u('uCam'), frame.camPos);
   gl.uniform1f(B.prog.u('uTime'), Game.clock);
+  gl.uniform1f(B.prog.u('uBoost'), Net.on ? 4 : 1);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.drawArrays(gl.TRIANGLES, 0, 24);
   gl.blendFunc(gl.ONE, gl.ONE);
@@ -5510,6 +5515,7 @@ class Player {
     let best = null, score = 1e9;
     const consider = (type, p, limit, bonus, ref) => {
       const d = V.sub(p, eye), dist = V.len(d);
+      if (type === 'anchor' && Net.on && Math.max(Math.abs(p[0]), Math.abs(p[2])) > Net.zone() + 0.5) return;
       if (dist < 1.6 || dist > (Game.map === 'court' ? 34 : 60)) return;
       const ang = Math.acos(clamp(V.dot(d, f) / dist, -1, 1));
       const auto = Game.settings.autoAim;
@@ -5730,13 +5736,18 @@ class Player {
     for (let i = 0; i < steps; i++) {
       this.pos = V.mad(this.pos, this.vel, dt / steps);
       pushOut(this.pos, 0.36, 0.06, 1.7);
-      this.pos[0] = clamp(this.pos[0], -ARENA - 0.2, ARENA + 0.2); this.pos[2] = clamp(this.pos[2], -ARENA - 0.2, ARENA + 0.2);
+      const z = Net.zone(); this.pos[0] = clamp(this.pos[0], -z - 0.2, z + 0.2); this.pos[2] = clamp(this.pos[2], -z - 0.2, z + 0.2);
     }
     const g = groundAt(this.pos[0], this.pos[2], Math.max(prevY, this.pos[1]), 0.22);
     if (this.pos[1] <= g + 0.001 && this.vel[1] <= 0) {
       if (!this.ground && vy < -5) { rig.land(-vy); this.kickCam(-Math.min(2.2, -vy * 0.11), 0, 0); SFX.play('land', clamp01(-vy / 12)); FX.dust([this.pos[0], g + 0.05, this.pos[2]], 8, 0.35); }
       this.pos[1] = g; this.vel[1] = 0; this.ground = true; this.jumps = 0;
     } else this.ground = false;
+    // 기둥·방벽에 0.3초 이상 끼면 맵 중앙으로
+    const wedged = WORLD.colliders.some(c => this.pos[1] + 1.7 > c.min[1] && this.pos[1] + 0.06 < c.max[1] - 0.001
+      && Math.hypot(this.pos[0] - clamp(this.pos[0], c.min[0], c.max[0]), this.pos[2] - clamp(this.pos[2], c.min[2], c.max[2])) < 0.25);
+    this.stuckT = wedged ? (this.stuckT || 0) + dt : 0;
+    if (this.stuckT > 0.3) { this.release(); this.pos = [0, 0, 0]; this.vel = [0, 0, 0]; this.stuckT = 0; UI.note('끼임 · 중앙으로 이동'); }
     // bump props out of the way
     for (const o of WORLD.props) {
       if (!o.alive || o.rooted || o.state === 'thrown' || o.state === 'yanked') continue;
