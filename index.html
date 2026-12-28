@@ -409,7 +409,7 @@ const Net = {
     this.roles = roles; const role = roles[Chat.id], mine = this.host ? this.role : null;
     this.role = role; this.wish = mine;
     this.pad(role === 'run'); this.kbtn().style.display = role === 'tag' ? '' : 'none';
-    this.kunai = []; this.kReady = this.hurtUntil = 0; this.snapped = false; this.gbtn().style.display = ''; this.tick = performance.now();
+    this.kunai = []; this.kReady = this.hurtUntil = 0; this.snapped = false; this.hook = null; this.gbtn().style.display = ''; this.tick = performance.now();
     const team = Object.keys(roles).filter(i => roles[i] === role).map(Number), P = Game.player;
     this.spawn = [(team.indexOf(Chat.id) - (team.length - 1) / 2) * 2, 0, role === 'tag' ? 12 : 0];
     P.pos = this.spawn.slice(); P.yaw = 0; P.vel = [0, 0, 0];
@@ -425,7 +425,7 @@ const Net = {
     const P = Game.player, m = this.m, now = performance.now();
     const dt = Math.min(0.1, (now - this.tick) / 1000); this.tick = now;
     this.fly(dt); if (!this.on) return;
-    const me = { p: P.pos, y: P.yaw, sw: ATTACK_CLIPS.has(Game.rig.name), x: this.bare() };
+    const me = { p: P.pos, y: P.yaw, sw: ATTACK_CLIPS.has(Game.rig.name), x: this.bare(), h: P.grapple && P.grapple.mode === 'hook' ? P.grapple.target.ref : null };
     if (this.host) {
       m.wait = Math.max(0, (this.t0 - now) / 1000); m.left = Math.min(180, 180 - (now - this.t0) / 1000);
       for (const i in m.hp) m.inv[i] = Math.max(0, ((this.until[i] || 0) - now) / 1000);
@@ -433,6 +433,7 @@ const Net = {
       this.last[0] = me; this.all({ t: 'w', w: this.last, m });
     } else this.conn.send(Object.assign({ t: 's' }, me));
     if (Game.day && m.left <= 20) { setTime(false); UI.banner('夜', '밤 · 술래 각성', 'steel'); }
+    this.checkHook();
     this.hud();
   },
   hud() {
@@ -441,11 +442,11 @@ const Net = {
     const cd = Math.ceil((this.kReady - performance.now()) / 1000);
     this.kbtn().style.opacity = cd > 0 ? 0.4 : 1;
     const me = tag ? `술래 · 쿠나이 ${cd > 0 ? cd + '초' : '준비 (T)'}` : hp > 0 ? `도망자 ${'♥'.repeat(hp)}${m.inv[Chat.id] > 0 ? ' 무적' : ''}` : '탈락 (관전)';
-    document.getElementById('taghud').textContent = !this.on ? '' : `${me}${this.bare() && hp > 0 ? ' · 검 파괴(방어 불가)' : ''} · ${Math.ceil(m.left)}초 · 생존 도망자 ${this.alive()}명 · 방벽 ${Math.round(this.zone() * 2)}m${m.left <= 20 ? ' · 술래 2배속' : ''}${m.wait > 0 ? ' · 술래 출발까지 ' + Math.ceil(m.wait) : ''}${Input.locked || !matchMedia('(pointer:fine)').matches ? '' : ' · 화면 클릭'}`;
+    document.getElementById('taghud').textContent = !this.on ? '' : `${me}${this.hook && this.hook.n > 0 ? ' · 갈고리! 터치 ' + this.hook.n + '번' : ''}${this.bare() && hp > 0 ? ' · 검 파괴(방어 불가)' : ''} · ${Math.ceil(m.left)}초 · 생존 도망자 ${this.alive()}명 · 방벽 ${Math.round(this.zone() * 2)}m${m.left <= 20 ? ' · 술래 2배속' : ''}${m.wait > 0 ? ' · 술래 출발까지 ' + Math.ceil(m.wait) : ''}${Input.locked || !matchMedia('(pointer:fine)').matches ? '' : ' · 화면 클릭'}`;
   },
   recv(d, from) {
     if (['chat', 'nick', 'nickRes', 'users'].includes(d.t)) Chat.recv(d, from);
-    else if (['kunai', 'slash', 'block'].includes(d.t)) {
+    else if (['kunai', 'slash', 'block', 'unhook'].includes(d.t)) {
       if (this.host) { d.from = from; this.all(d, from); }
       this.act(d);
     }
@@ -478,9 +479,27 @@ const Net = {
   act(d) {
     if (!this.on) return;
     if (d.t === 'block') { if (d.by === Chat.id) { SFX.play('clang'); UI.note('막혔다'); } return; }
+    if (d.t === 'unhook') { const P = Game.player, g = P.grapple; if (d.to === Chat.id && g && g.mode === 'hook' && g.target.ref === d.from) { P.release(); SFX.play('clang'); UI.note(d.parry ? '패리당했다' : '갈고리가 뽑혔다'); } return; }
     if (this.roles[d.from] !== 'tag') return;
     if (d.t === 'kunai') { this.kunai.push({ from: d.from, to: d.to, p: d.p.slice(), o: d.p, d: d.d, life: 1.6 }); if (d.to === Chat.id) SFX.play('swing'); }
     else if (d.to === Chat.id && this.at(d.from)) this.strike(d.from, this.at(d.from), true);
+  },
+  // 도망자: 갈고리에 걸렸는지 확인, 가드(패리)로 막거나 5번 터치로 뽑기
+  checkHook() {
+    if (this.role !== 'run' || !(this.m.hp[Chat.id] > 0)) return (this.hook = null);
+    const by = Object.keys(this.last).find(i => this.roles[i] === 'tag' && this.last[i].h === Chat.id);
+    if (by == null) return (this.hook = null);
+    if (this.hook) return;
+    const P = Game.player, o = this.last[by].p, dx = o[0] - P.pos[0], dz = o[2] - P.pos[2];
+    const parry = P.guarding && !this.bare() && -Math.sin(P.yaw) * dx - Math.cos(P.yaw) * dz > 0.5 * Math.hypot(dx, dz);
+    this.hook = { by, n: parry ? 0 : 5 };
+    if (parry) { Game.rig.play('block'); SFX.play('clang'); UI.note('갈고리를 쳐냈다'); this.emit({ t: 'unhook', to: +by, parry: 1 }); }
+    else { SFX.play('attach'); UI.note('갈고리에 걸렸다! 화면 5번 터치'); }
+  },
+  tap() {
+    if (!this.on || !this.hook || this.hook.n <= 0) return;
+    if (--this.hook.n) return UI.note(`갈고리 뽑기 ${this.hook.n}번 남음`);
+    this.emit({ t: 'unhook', to: +this.hook.by }); UI.note('갈고리를 뽑았다');
   },
   // the target judges its own block: guard held while facing the attacker
   strike(by, origin, sword) {
@@ -590,6 +609,8 @@ const Net = {
     }
     const to = this.role === 'tag' && this.m.wait <= 0 ? this.lock(P) : null;
     if (to != null) this.diamond(vp, this.foes[to].chest(), 20, 'rgba(255,59,48,.65)', '쿠나이');
+    if (this.role === 'tag' && this.m.left <= 170 && (180 - this.m.left) % 10 < 2) for (const [id, f] of Object.entries(this.foes)) if (this.roles[id] === 'run' && !out(id) && f.state !== 'gone') this.diamond(vp, f.chest(), 16, 'rgba(255,214,10,.9)', Math.round(V.dist(f.pos, P.pos)) + 'm');
+    if (this.hook && this.hook.n > 0 && this.foes[this.hook.by]) this.diamond(vp, this.foes[this.hook.by].chest(), 18, 'rgba(120,255,220,.8)', '갈고리');
     if (Input.pressed.has('kunai')) this.toss(P, to);
     for (const k of this.kunai) {
       const p = this.kpos(k, 0.15), far = Math.hypot(...V.sub(p, P.eye())), flash = 1 + 0.45 * Math.sin(Game.time * 30);
@@ -4569,26 +4590,6 @@ const CLIPS = {
     const th = Math.sin(clamp01((t - 0.9) / 0.4) * PI);
     P.rf[16] -= th * 0.45; P.rf[19] += th * 0.3;
   } },
-  spin: { keys: [
-    KF(0.32, 'io', G({ s: [[0.12, -0.075, -0.52], [-0.12, 0.99, -0.05], [-0.99, -0.12, 0]], l: LREST, lf: 'relaxed' })),
-    KF(1.25, 'lin', { ev: ['spinSound'] }),
-    KF(1.45, 'io', { s: [[0.17, -0.08, -0.5], [0.05, 0.9, -0.43], [0, -0.43, -0.9]] }),
-    KF(2.3, 'lin', { ev: ['spinSound'] }),
-    KF(2.7, 'io', G({ s: IDLE_S, ev: ['catch'] })),
-  ], mod(P, t) {
-    let ang = 0, axis = [0, 0, 1];
-    if (t > 0.32 && t < 1.25) ang = -TAU * 2 * E.io((t - 0.32) / 0.93);
-    else if (t > 1.45 && t < 2.3) { ang = -TAU * 2 * E.io((t - 1.45) / 0.85); axis = [1, 0, 0]; }
-    if (!ang) return;
-    const pivot = V.add(P.sp, Q.rot(P.sq, [0, -0.045, 0]));
-    const R = Q.axis(axis, ang);
-    P.sp = V.add(pivot, Q.rot(R, V.sub(P.sp, pivot)));
-    P.sq = Q.mul(R, P.sq);
-    P.rg = 0;
-    const open = Math.sin(clamp01(((t > 1.4 ? t - 1.45 : t - 0.32)) / 0.9) * PI);
-    for (let f = 0; f < 4; f++) { const c = open * (0.45 + 0.25 * Math.sin(ang * 1.0 + f)); P.rf[f * 4] -= c; P.rf[f * 4 + 1] -= c * 0.7; }
-    P.rp = V.add(P.rp, [Math.sin(ang) * 0.012, Math.cos(ang) * 0.01, 0]);
-  } },
   toss: { keys: [
     KF(0.26, 'io', G({ s: [[0.12, -0.19, -0.52], [-0.14, 0.96, -0.24], [-0.97, -0.14, 0.18]], l: LREST, lf: 'relaxed' })),
     KF(0.4, 'out', { s: [[0.11, -0.085, -0.56], [-0.1, 0.98, -0.15], [-0.99, -0.1, 0]] }),
@@ -4669,10 +4670,10 @@ const CLIPS = {
 // menu order and labels for the fidget animations
 const FIDGETS = [
   ['draw', '발도', '拔'], ['noto', '납도', '納'], ['chiburi', '치부리', '振'], ['tsuka', '쓰바 감상', '鍔'], ['tap', '칼날 울리기', '鳴'],
-  ['spin', '검 돌리기', '廻'], ['toss', '던져 받기', '投'], ['shoulder', '어깨걸이 도발', '招'], ['regrip', '고쳐 쥐기', '握'], ['wipe', '소매로 닦기', '拭'],
+  ['toss', '던져 받기', '投'], ['shoulder', '어깨걸이 도발', '招'], ['regrip', '고쳐 쥐기', '握'], ['wipe', '소매로 닦기', '拭'],
   ['device', '갈고리 점검', '鉤'], ['stretch', '기지개', '伸'], ['bow', '예', '禮'],
 ];
-const AUTO_FIDGETS = ['regrip', 'tap', 'chiburi', 'spin', 'device', 'toss', 'tsuka', 'shoulder'];
+const AUTO_FIDGETS = ['regrip', 'tap', 'chiburi', 'device', 'toss', 'tsuka', 'shoulder'];
 
 // ===== world.js =====
 // ============================================================
@@ -5527,6 +5528,7 @@ class Player {
     for (const a of WORLD.anchors) consider('anchor', a.p, 0.2, 0, a);
     for (const o of WORLD.props) if (o.alive && o.info.grab && !o.piece && o.state !== 'thrown') consider('prop', o.p, 0.15, 0.035, o);
     if (!Net.on && game.enemy.targetable) consider('enemy', game.enemy.chest(), 0.16, 0.03, game.enemy);
+    if (Net.on && Net.role === 'tag' && Net.m.wait <= 0) for (const [id, f] of Object.entries(Net.foes)) if (Net.roles[id] === 'run' && f.targetable) consider('runner', f.chest(), 0.16, 0.03, +id);
     return best;
   }
   grapplePressed(game) {
@@ -5543,6 +5545,7 @@ class Player {
   targetPoint(g) {
     const t = g.target;
     if (t.type === 'enemy') return t.ref.chest();
+    if (t.type === 'runner') { const f = Net.foes[t.ref]; return f ? f.chest() : t.p; }
     if (t.type === 'prop') return t.ref.p;
     return t.p;
   }
@@ -5575,6 +5578,7 @@ class Player {
       } else if (t.type === 'enemy') {
         if (!t.ref.targetable) return this.release();
         g.mode = 'zip'; g.time = 0; this.invuln = Math.max(this.invuln, 0.45); SFX.play('reel'); SFX.play('dash');
+      } else if (t.type === 'runner') { g.mode = 'hook'; g.time = 0; SFX.play('reel');
       } else { g.mode = 'reel'; g.time = 0; this.rig.base = 'grapple'; this.ground = false; SFX.play('reel'); SFX.play('dash'); this.jumps = 1; }
       return;
     }
@@ -5601,6 +5605,13 @@ class Player {
     const chest = [this.pos[0], this.pos[1] + 1.2, this.pos[2]];
     const d = V.sub(goal, chest), dist = V.len(d), dir = V.mul(d, 1 / (dist || 1));
     g.head = goal;
+    if (g.mode === 'hook') {
+      const f = Net.foes[g.target.ref];
+      if (!Net.on || g.time > 8 || dist > 70 || !f || !f.targetable) return this.release();
+      g.far = dist > 3;
+      if (g.far) this.vel = V.lerp(this.vel, V.mul(dir, 16 * Net.boost()), 1 - Math.exp(-dt * 6));
+      return;
+    }
     if (g.mode === 'zip') {
       if (!g.target.ref.targetable) return this.release();
       this.vel = V.mul(dir, 27); this.vel[1] = clamp(this.vel[1], -20, 22);
@@ -5710,7 +5721,7 @@ class Player {
     this.updateGrapple(dt, game);
 
     // velocity
-    const reeling = this.grapple && (this.grapple.mode === 'reel' || this.grapple.mode === 'zip');
+    const reeling = this.grapple && (this.grapple.mode === 'reel' || this.grapple.mode === 'zip' || (this.grapple.mode === 'hook' && this.grapple.far));
     const speed = (this.guarding ? 3.4 : this.charging ? 3.8 : 8.4) * Net.boost();
     if (this.dashT > 0) {
       this.dashT -= dt;
@@ -6858,6 +6869,7 @@ function updateProps(dt) {
 // ---------- fidgets ----------
 function playFidget(id, label, kanji) {
   const P = Game.player, rig = Game.rig;
+  if (Net.bare()) { id = 'device'; label = kanji = undefined; }
   const entry = FIDGETS.find(f => f[0] === id) || ATTACK_MOVES.find(f => f[0] === id);
   if (!entry || P.dead || rig.name === 'execute') return;
   const gallery = Game.state === 'gallery';
@@ -6956,7 +6968,7 @@ function simulate(dt, raw) {
   if (Game.idleT > 6) { playFidget(AUTO_FIDGETS[Math.floor(Math.random() * AUTO_FIDGETS.length)]); Game.idleT = -3; }
 }
 // title and gallery: the hands keep busy by themselves
-const DEMO = ['tsuka', 'tap', 'spin', 'device', 'draw', 'noto', 'draw', 'toss', 'chiburi'];
+const DEMO = ['tsuka', 'tap', 'device', 'draw', 'noto', 'draw', 'toss', 'chiburi'];
 function attract(dt, raw) {
   const rig = Game.rig, P = Game.player;
   Game.time += dt;
@@ -7017,7 +7029,7 @@ function drawGrapple(frame, cam) {
   const mv = M.point(frame.view, rig.muzzle), k = Math.tan(cam.fov / 2) / Math.tan(cam.vmFov / 2);
   const from = M.point(frame.camM, [mv[0] * k, mv[1] * k, mv[2]]);
   const head = g.head;
-  const taut = g.mode === 'reel' || g.mode === 'zip' || g.mode === 'yank';
+  const taut = g.mode === 'reel' || g.mode === 'zip' || g.mode === 'yank' || g.mode === 'hook';
   frame.ropes = [ropeStrip(from, head, cam.pos, taut ? 0 : 0.14, taut ? 0.008 : 0.05 * (1.2 - g.k), Game.clock)];
   frame.ropeGlow = taut ? 1 : 0.35;
   const dir = V.norm(V.sub(head, from));
@@ -7191,5 +7203,6 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
   }, true);
 })();
 </script>
+<script>addEventListener('pointerdown', () => Net.tap(), true);</script>
 </body>
 </html>
