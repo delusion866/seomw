@@ -336,7 +336,7 @@ const Net = {
     document.getElementById('optMap').parentNode.style.display = 'none';
     const solo = document.getElementById('btnGym'); solo.addEventListener('click', () => setTime(Game.settings.day)); solo.addEventListener('click', () => this.pad(false)); solo.textContent = '혼자 연습';
     const b = document.createElement('button'); b.textContent = '같이 술래잡기'; b.className = 'plain';
-    solo.before(b, document.createElement('br')); b.onclick = () => this.menu();
+    solo.before(b, document.createElement('br')); b.onclick = () => this.quick();
     document.getElementById('foe').style.display = 'none';
     solo.addEventListener('click', () => this.drop());
     this.tags = document.createElement('div'); document.getElementById('hud').append(this.tags);
@@ -350,18 +350,26 @@ const Net = {
     Chat.leave();
   },
   menu(msg = '') {
-    const el = this.box(`<h2>술래잡기</h2><div>${msg}</div><button id="nHost">방 만들기</button><input id="nCode" inputmode="numeric" maxlength="4" placeholder="방 코드 4자리"><button id="nJoin">참가</button><button id="nX">닫기</button>`);
-    el.querySelector('#nCode').onkeydown = e => e.stopPropagation();
-    el.querySelector('#nHost').onclick = () => this.open(String(1000 + Math.random() * 9000 | 0), true);
-    el.querySelector('#nJoin').onclick = () => this.open(el.querySelector('#nCode').value.trim(), false);
+    const el = this.box(`<h2>술래잡기</h2><div>${msg}</div><button id="nQuick">바로 참가</button><button id="nX">닫기</button>`);
+    el.querySelector('#nQuick').onclick = () => this.quick();
     el.querySelector('#nX').onclick = () => this.box('');
   },
-  open(code, host) {
+  // 공용 방: 비어 있으면 내가 방장, 이미 있으면 참가, 꽉 차면 다음 방
+  quick(n = 1, tries = 0) {
+    if (n > 5 || tries > 3) return this.menu('자동 참가에 실패했어요. 잠시 뒤 다시 눌러 주세요.');
+    this.open('quick' + n, true, e => {
+      if (e !== 'unavailable-id') return this.menu('연결 실패: ' + e);
+      this.open('quick' + n, false, () => setTimeout(() => this.quick(n, tries + 1), 1500));
+      this.next = () => this.quick(n + 1);
+    });
+  },
+  open(code, host, fail) {
     if (!window.Peer) return this.menu('연결 모듈을 못 불러왔어요. 인터넷을 확인해 주세요.');
-    this.drop(); this.host = host; this.code = code; Chat.start(host);
-    if (host) this.lobby('방을 만들었어요'); else this.box('<div>연결 중…</div>');
+    this.drop(); this.next = null; this.host = host; this.code = code; Chat.start(host);
+    this.box('<div>연결 중…</div>');
     const peer = this.peer = host ? new Peer('seomwol-tag-' + code) : new Peer();
-    peer.on('error', e => { if (this.peer === peer && !Chat.linked()) { this.drop(); this.menu('연결 실패: ' + e.type); } });
+    peer.on('error', e => { if (this.peer === peer && !Chat.linked()) { this.drop(); fail ? fail(e.type) : this.menu('연결 실패: ' + e.type); } });
+    if (host) peer.on('open', () => this.lobby('대기실'));
     if (host) peer.on('connection', c => c.on('open', () => this.accept(c)));
     else peer.on('open', () => this.wire(peer.connect('seomwol-tag-' + code)));
   },
@@ -391,7 +399,7 @@ const Net = {
   lobby(title, playing) {
     if (!this.host) return this.box(`<h2>${title}</h2><div>${playing ? '게임 진행 중이에요. 다음 판부터 참가해요.' : '방장이 시작하길 기다리는 중…'}</div>`);
     const n = 1 + Object.keys(this.conns).length;
-    const el = this.box(`<h2>${title}</h2><div>방 코드 ${this.code} · ${n}/${MAX}명</div><div>${n < 2 ? '2명부터 시작할 수 있어요' : `도망자 ${Math.ceil(n / 2)} · 술래 ${n >> 1}`}</div><button id="nRole"></button><button id="nGo">게임 시작</button>`);
+    const el = this.box(`<h2>${title}</h2><div>${n}/${MAX}명</div><div>${n < 2 ? '2명부터 시작할 수 있어요' : `도망자 ${Math.ceil(n / 2)} · 술래 ${n >> 1}`}</div><button id="nRole"></button><button id="nGo">게임 시작</button>`);
     const rb = el.querySelector('#nRole'), show = () => rb.textContent = '내 역할: ' + (this.role === 'tag' ? '술래' : '도망자') + ' (눌러서 바꾸기)';
     show(); rb.onclick = () => { this.role = this.role === 'tag' ? 'run' : 'tag'; show(); };
     const go = el.querySelector('#nGo'); go.disabled = n < 2; go.onclick = () => this.deal();
@@ -455,7 +463,7 @@ const Net = {
       if (d.t === 's') this.last[from] = d;
       else if (d.t === 'hit') this.hit(from);
     } else if (d.t === 'welcome') { Chat.joined(d.id); this.lobby('연결됐어요', d.playing); }
-    else if (d.t === 'full') { this.drop(); this.menu('방이 꽉 찼어요.'); }
+    else if (d.t === 'full') { const next = this.next; this.drop(); next ? next() : this.menu('방이 꽉 찼어요.'); }
     else if (d.t === 'go') this.begin(d.roles);
     else if (d.t === 'w' && this.on) { this.last = d.w; this.m = d.m; }
     else if (d.t === 'end' && this.on) this.result(d.win);
