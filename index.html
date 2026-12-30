@@ -6094,6 +6094,7 @@ class Player {
     return best;
   }
   grapplePressed(game) {
+    if (Net.abil?.nograp > performance.now()) return UI.note('갈고리가 봉인됐다');
     if (this.dead || this.rig.name === 'execute') return;
     if (this.held) return this.throwHeld(game);
     if (this.grapple) { if (this.grapple.mode === 'reel') this.hop(); this.release(); return; }
@@ -8819,6 +8820,9 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
       ['❤️', '회생', 4, 45, '목숨 +1 (최대 5)', { heal: 1 }],
       ['❄️', '서리', 4, 30, '모든 추적자를 5초간 40% 속도로', { slow: [5, 0.4] }],
       ['⏳', '시간 정지', 5, 45, '추적자를 4초간 멈추고 나는 1.5배 속도', { slow: [4, 0.05], sp: [4, 1.5] }],
+      ['⏪', '역행', 3, 20, '5초 전 위치로 돌아간다', { self: P => { const h = A.hist?.[0]; if (h) { P.release(); P.pos = h.slice(); P.vel = [0, 0, 0]; } } }],
+      ['🔒', '봉인', 3, 24, '추적자의 갈고리를 5초간 봉인', { nograp: 5 }],
+      ['🔄', '환술', 4, 30, '추적자의 시선을 뒤로 돌린다', { turn: 1 }],
     ],
     tag: [
       ['🐺', '추격', 1, 14, '4초간 속도 1.4배', { sp: [4, 1.4] }],
@@ -8831,6 +8835,10 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
       ['⛓️', '속박', 4, 32, '도망자를 2.5초간 묶는다', { slow: [2.5, 0.05] }],
       ['☠️', '그림자 강림', 5, 35, '가장 가까운 도망자 등 뒤로 이동, 4초 가속', { self: shadow, sp: [4, 1.5] }],
       ['🔫', '혼돈', 5, 0, '검과 갈고리를 버리고 M4A1 소총을 든다', { gun: 1 }],
+      ['⏪', '역행', 3, 20, '5초 전 위치로 돌아간다', { self: P => { const h = A.hist?.[0]; if (h) { P.release(); P.pos = h.slice(); P.vel = [0, 0, 0]; } } }],
+      ['🔒', '봉인', 3, 24, '도망자의 갈고리를 5초간 봉인', { nograp: 5 }],
+      ['🔄', '환술', 4, 30, '도망자의 시선을 뒤로 돌린다', { turn: 1 }],
+      ['🪝', '사슬 낚시', 4, 35, '가장 가까운 도망자를 내 앞으로 끌어온다', { pull: 1 }],
     ],
   };
   const WEIGHT = [40, 28, 18, 10, 4], COLOR = ['#9aa', '#6c8', '#59f', '#b6f', '#fc4'];
@@ -8880,6 +8888,15 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
     if (e.hide) A.hide[d.from] = t + e.hide * 1000;
     if (e.heal && Net.host && Net.m.hp[d.from] > 0) Net.m.hp[d.from] = Math.min(5, Net.m.hp[d.from] + 1);
     if (foe && e.slow) A.sl = [t + e.slow[0] * 1000, e.slow[1]];
+    if (foe && e.turn) Game.player.yaw += PI;
+    if (foe && e.nograp) { A.nograp = performance.now() + e.nograp * 1000; Game.player.release(); UI.note('갈고리가 봉인됐다'); }
+    if (e.pull && d.to != null) {
+      const mine = d.to === Chat.id, r = d.from === Chat.id ? { p: Game.player.pos, y: Game.player.yaw } : Net.last[d.from];
+      if (r && (mine || Net.bots)) {
+        const at = [r.p[0] - Math.sin(r.y) * 2, r.p[1], r.p[2] - Math.cos(r.y) * 2]; pushOut(at, 0.45, 0.1, 1.7);
+        if (mine) { Game.player.release(); Game.player.pos = at; Game.player.vel = [0, 0, 0]; } else if (Net.last[d.to]) Net.last[d.to].p = at;
+      }
+    }
     if (foe && e.blind) A.blind = t + e.blind * 1000;
     if (d.from !== Chat.id) UI.note(`${Chat.name(d.from)} : ${c[1]}`);
     else if (Net.bots) { if (e.slow) A.bsl = [t + e.slow[0] * 1000, e.slow[1]]; if (e.blind) A.bblind = t + e.blind * 1000; }
@@ -8975,6 +8992,10 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
     if (e.sp) A.sp = [t + e.sp[0] * 1000, e.sp[1]];
     if (e.see) A.see = t + e.see * 1000;
     const d = { t: 'sk', k: DECK[Net.role].indexOf(c), from: Chat.id };
+    if (e.pull) {
+      const near = Object.entries(Net.foes).filter(([id, f]) => Net.roles[id] === 'run' && Net.m.hp[id] > 0 && f.targetable).sort((a, b) => V.dist(a[1].pos, Game.player.pos) - V.dist(b[1].pos, Game.player.pos))[0];
+      d.to = near ? +near[0] : null;
+    }
     if (Net.host) Net.all(d); else Net.conn.send(d);
     apply(d); SFX.play('dash'); UI.note(c[1]);
   }
@@ -8983,6 +9004,7 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
   btn.onpointerdown = e => { e.preventDefault(); e.stopPropagation(); use(); };
   addEventListener('keydown', e => { if ((e.code === 'KeyQ' || (A.gun && e.code === 'KeyR')) && !e.repeat && !e.target.closest?.('input')) use(); });
   setInterval(() => {
+    if (Net.on) { (A.hist ||= []).push(Game.player.pos.slice()); if (A.hist.length > 50) A.hist.shift(); } else { A.hist = []; A.nograp = 0; }
     const c = Net.on && A.card, s = Math.ceil((A.cd - now()) / 1000);
     btn.hidden = !c; blind.hidden = !(c && now() < A.blind);
     if (c) { btn.innerHTML = `<strong>${c[0]}</strong><span>${s > 0 ? s + '초' : c[1]}${document.body.classList.contains('touch') ? '' : ' (Q)'}</span>`; btn.style.opacity = s > 0 ? 0.5 : 1; }
