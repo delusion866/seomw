@@ -629,12 +629,12 @@ const Net = {
     this.emit({ t: 'unhook', to: +this.hook.by }); UI.note('갈고리를 뽑았다');
   },
   // the target judges its own block: guard held while facing the attacker
-  strike(by, origin, sword) {
+  strike(by, origin, sword, bullet) {
     const P = Game.player, rig = Game.rig, now = performance.now();
     if (!(this.m.hp[Chat.id] > 0) || this.m.wait > 0 || now < this.hurtUntil) return;
     const dx = origin[0] - P.pos[0], dz = origin[2] - P.pos[2], len = Math.hypot(dx, dz) || 1;
     if (Game.state === 'play' && P.guarding && !this.bare() && (-Math.sin(P.yaw) * dx - Math.cos(P.yaw) * dz) / len > 0.5) {
-      rig.play('block'); vmClash(0.4, false); FX.clash(V.mad(P.eye(), P.forward(), 0.6), [dx / len, 0, dz / len], false); SFX.play('clang'); UI.note('막았다');
+      rig.play('block'); vmClash(0.4, false); FX.clash(V.mad(P.eye(), P.forward(), 0.6), [dx / len, 0, dz / len], false); SFX.play('clang'); UI.note(bullet ? '총알을 막았다' : '막았다');
       // a sword blow is stopped once, and takes the whole blade with it
       if (sword) {
         this.snapped = true; this.hurtUntil = now + 1000; P.guarding = false; P.lastGuard = -9; this.gbtn().style.display = 'none';
@@ -5822,6 +5822,7 @@ const FX = {
   world: [], vm: [], petals: [],
   addData: new Float32Array(2600 * 12), alphaData: new Float32Array(2600 * 12), vmData: new Float32Array(900 * 12),
   spawn(o) {
+    if (o.vm && Net.abil?.gun) return;
     const list = o.vm ? this.vm : this.world;
     if (list.length > (o.vm ? 280 : 1500)) list.shift();
     list.push(Object.assign({ v: [0, 0, 0], life: 0.5, age: 0, size: 0.05, grow: 0, col: [1, 1, 1], a: 1, kind: 0, grav: 0, drag: 0, add: true, rot: 0, spin: 0 }, o));
@@ -7822,6 +7823,7 @@ const UI = {
     if (gallery) for (const [id, label, kanji] of ATTACK_MOVES) add(id, label, kanji);
   },
   openMenu(gallery) {
+    if (!gallery && Net.abil?.gun) return;
     this.menuOpen = true; this.menuGallery = gallery;
     this.buildMenu(gallery);
     $('menu').classList.toggle('gallery', gallery);
@@ -8317,6 +8319,7 @@ function updateProps(dt) {
 
 // ---------- fidgets ----------
 function playFidget(id, label, kanji) {
+  if (Net.abil?.gun) return;
   const P = Game.player, rig = Game.rig;
   if (Net.bare()) { id = 'device'; label = kanji = undefined; }
   const entry = FIDGETS.find(f => f[0] === id) || ATTACK_MOVES.find(f => f[0] === id);
@@ -8693,15 +8696,15 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
     Chat.$('chatLog').textContent = ''; Chat.render(); Chat.add('알림', 'AI가 대답해요.');
   };
   // bot runners block half of the attacks; one sword block breaks their blade
-  const defend = (id, sword) => {
+  const defend = (id, sword, bullet) => {
     const b = Net.bots[id];
     if (!b || !(Net.m.hp[id] > 0) || Net.m.wait > 0 || b.safe > 0) return;
     if (!b.x && Math.random() < 0.5) {
       const P = Game.player; b.y = Math.atan2(b.p[0] - P.pos[0], b.p[2] - P.pos[2]); b.safe = 1; if (sword) b.x = true;
-      SFX.play('clang'); UI.note(sword ? 'AI가 칼을 막았다 — 검 파괴' : 'AI가 쿠나이를 막았다');
+      SFX.play('clang'); UI.note(sword ? 'AI가 칼을 막았다 — 검 파괴' : bullet ? 'AI가 총알을 막았다' : 'AI가 쿠나이를 막았다');
     } else { b.safe = 1.5; Net.hit(id); }
   };
-  Net.shootBot = id => defend(id, false);
+  Net.shootBot = id => defend(id, false, true);
   const think = (id, b, dt) => {
     const P = Game.player, dx = P.pos[0] - b.p[0], dz = P.pos[2] - b.p[2], dist = Math.hypot(dx, dz) || 1;
     const tag = Net.roles[id] === 'tag';
@@ -8827,7 +8830,7 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
       ['🌑', '암흑', 4, 32, '도망자의 시야를 4초 가린다', { blind: 4 }],
       ['⛓️', '속박', 4, 32, '도망자를 2.5초간 묶는다', { slow: [2.5, 0.05] }],
       ['☠️', '그림자 강림', 5, 35, '가장 가까운 도망자 등 뒤로 이동, 4초 가속', { self: shadow, sp: [4, 1.5] }],
-      ['🔫', 'C.H.A.O.S', 5, 0, '검과 갈고리를 버리고 M4A1 소총을 든다', { gun: 1 }],
+      ['🔫', '혼돈', 5, 0, '검과 갈고리를 버리고 M4A1 소총을 든다', { gun: 1 }],
     ],
   };
   const WEIGHT = [40, 28, 18, 10, 4], COLOR = ['#9aa', '#6c8', '#59f', '#b6f', '#fc4'];
@@ -8914,7 +8917,7 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
     if (stopped || t < A.bblind || t < A.hide[Chat.id]) return 0;
     return (t < me.sp[0] ? me.sp[1] : 1) * (t < A.bsl[0] ? A.bsl[1] : 1);
   };
-  // C.H.A.O.S: 사격장 게임의 소총 화면을 투명 프레임으로 겹친다
+  // 혼돈: 사격장 게임의 소총 화면을 투명 프레임으로 겹친다
   const Gun = { f: null, w: null, yaw: 0, pitch: 0, boom: 0,
     async load() {
       if (this.f) return this.w?.reset();
@@ -8927,6 +8930,8 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
   };
   function setGun(on) {
     A.gun = on; if (on) Gun.load();
+    Gun.aim = false;
+    for (const id of ['btnMotion', 'btnMoves']) document.getElementById(id).style.display = on ? 'none' : '';
     const pad = k => document.querySelector(`#pad [data-act=${k}]`);
     for (const [k, icon, name] of [['attack', '射', '발사'], ['guard', '照', '조준']]) {
       const b = pad(k); b.dataset.org ||= b.innerHTML; b.innerHTML = on ? `<strong>${icon}</strong><span>${name}</span>` : b.dataset.org;
@@ -8936,11 +8941,11 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
   const tracer = ([a, b]) => { const d = V.sub(b, a), len = Math.hypot(d[0], d[1], d[2]); for (let i = 1.5; i < len; i += 1.2) FX.spawn({ p: V.mad(a, d, i / len), life: 0.07, size: 0.035, col: [9, 6, 2], kind: 0 }); };
   function got(d) {
     tracer(d.shot); if (now() - Gun.boom > 300) { Gun.boom = now(); SFX.play('taiko'); }
-    if (d.to === Chat.id) Net.strike(d.from, d.shot[0], false);
+    if (d.to === Chat.id) Net.strike(d.from, d.shot[0], false, true);
   }
   function shoot(dt, P) {
     if (!Gun.w || Game.state !== 'play') return;
-    const h = Math.max(dt, 0.001), fx = -Math.sin(P.yaw), fz = -Math.cos(P.yaw), aim = !!Input.held.guard;
+    const h = Math.max(dt, 0.001), fx = -Math.sin(P.yaw), fz = -Math.cos(P.yaw), aim = Gun.aim = Input.pressed.has('guard') ? !Gun.aim : !!Gun.aim;
     const fired = Gun.w.frame(h, {
       aiming: aim, triggerHeld: !!Input.held.attack && Net.m.wait <= 0, grounded: P.ground,
       moveSpeed: Math.hypot(P.vel[0], P.vel[2]), forward: (P.vel[0] * fx + P.vel[2] * fz) / 8.4, strafe: (P.vel[2] * fx - P.vel[0] * fz) / 8.4,
