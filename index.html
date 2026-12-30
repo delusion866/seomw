@@ -475,14 +475,16 @@ const Net = {
     if (n > 5 || tries > 3) return this.menu('자동 참가에 실패했어요. 잠시 뒤 다시 눌러 주세요.');
     this.open('quick' + n, true, e => {
       if (e !== 'unavailable-id') return this.menu('연결 실패: ' + e);
-      this.open('quick' + n, false, () => setTimeout(() => this.quick(n, tries + 1), 1500));
+      this.open('quick' + n, false, () => { const g = this.gen; setTimeout(() => { if (g === this.gen) this.quick(n, tries + 1); }, 1500); });
       this.next = () => this.quick(n + 1);
     });
   },
   open(code, host, fail) {
     if (!window.Peer) return this.menu('연결 모듈을 못 불러왔어요. 인터넷을 확인해 주세요.');
     this.drop(); this.next = null; this.host = host; this.code = code; Chat.start(host);
-    this.box('<div>연결 중…</div>');
+    const cancel = this.box('<div>연결 중…</div><button id="nCancel">취소</button>').querySelector('#nCancel');
+    cancel.onclick = () => this.leave();
+    setTimeout(() => { if (cancel.isConnected) { this.leave(); this.menu('연결이 안 돼요. 잠시 뒤 다시 눌러 주세요.'); } }, 12000);
     const peer = this.peer = host ? new Peer('seomwol-tag-' + code) : new Peer();
     peer.on('error', e => { if (this.peer === peer && !Chat.linked()) { this.drop(); fail ? fail(e.type) : this.menu('연결 실패: ' + e.type); } });
     if (host) peer.on('open', () => this.lobby('대기실'));
@@ -9012,6 +9014,36 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
   new ResizeObserver(fit).observe(t);
   new MutationObserver(fit).observe(t, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
   if (document.fonts) document.fonts.ready.then(fit);
+})();
+</script>
+<style>#net { gap: 8px !important; padding: 8px !important; }</style>
+<script>
+// 대기실·치트창: 화면보다 크면 내용을 줄여 한눈에 보이게
+(() => {
+  const n = document.getElementById('net');
+  const fit = () => {
+    if (!n.clientHeight) return;
+    const kids = [...n.children];
+    kids.forEach(c => { c.style.zoom = ''; });
+    for (let z = 0.96; z > 0.45 && n.scrollHeight > n.clientHeight + 1; z -= 0.04) kids.forEach(c => { c.style.zoom = z; });
+  };
+  new ResizeObserver(fit).observe(n);
+  new MutationObserver(fit).observe(n, { subtree: true, childList: true });
+})();
+</script>
+<script>
+// 연결 중·대기실에서 빠져나가기
+Net.gen = 0;
+Net.leave = function () { this.gen++; this.drop(); this.box(''); };
+(() => {
+  const lobby = Net.lobby;
+  Net.lobby = function (...a) {
+    lobby.apply(this, a);
+    const n = document.getElementById('net');
+    if (!n.firstChild || n.querySelector('#nLeave')) return;
+    const b = document.createElement('button'); b.id = 'nLeave'; b.textContent = '나가기'; b.onclick = () => this.leave();
+    n.insertBefore(b, n.querySelector('#userBox'));
+  };
 })();
 </script>
 </body>
