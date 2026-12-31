@@ -4186,7 +4186,7 @@ function resizeRenderer(w, h) {
   const opt = { internal: hdr ? gl.RGBA16F : gl.RGBA8, type: hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE };
   if (RD.targets) { freeTarget(RD.targets.msaa); freeTarget(RD.targets.scene); RD.bloom.forEach(freeTarget); }
   let msaa = null;
-  const samples = RD.quality.msaa && hdr ? CAPS.msaa : 0;
+  const samples = RD.quality.msaa && hdr ? Math.min(CAPS.msaa, Game.settings.quality === 'high' ? 4 : 2) : 0;
   if (samples > 1) {
     msaa = makeTarget(w, h, { ...opt, samples, depth: true });
     if (!msaa.ok) { freeTarget(msaa); msaa = null; CAPS.msaa = 0; }
@@ -8450,9 +8450,9 @@ function fit(raw) {
   const cv = RD.canvas, S = Game.perf, quality = Game.settings.quality;
   const cw = cv.clientWidth || window.innerWidth, ch = cv.clientHeight || window.innerHeight;
   S.acc += raw; S.n++;
-  if (S.acc > 1.6) {
+  if (S.acc > 0.8) {
     const avg = S.acc / S.n;
-    if (Game.state === 'play') { if (avg > 0.0245 && S.scale > 0.6) S.scale -= 0.1; else if (avg < 0.0175 && S.scale < 1) S.scale += 0.05; }
+    if (Game.state === 'play') { if (avg > 0.02 && S.scale > 0.6) { S.scale -= 0.1; S.hold = 12; } else if (avg < 0.0175 && S.scale < 1 && !(S.hold-- > 0)) S.scale += 0.05; }
     S.acc = 0; S.n = 0;
   }
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
@@ -8670,6 +8670,44 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
   }, true);
 })();
 </script>
+<script>
+// 골드 선물: 로그인한 사람은 아이디로 만든 PeerJS 주소에서 선물을 기다린다
+(() => {
+  const MAXG = 1e12;
+  const gid = n => 'seomwol-gift-' + [...new TextEncoder().encode(n.normalize('NFC').toLowerCase())].map(b => b.toString(16).padStart(2, '0')).join('');
+  const add = n => d => { d.gold = Math.min(Number.MAX_SAFE_INTEGER, d.gold + n); };
+  const toast = t => { const e = document.createElement('div'); e.textContent = t; e.style.cssText = 'position:fixed;left:50%;top:12%;transform:translateX(-50%);z-index:999;padding:12px 18px;border-radius:10px;background:#1b1420;color:#e0bd78;font-weight:700;white-space:nowrap'; document.body.append(e); setTimeout(() => e.remove(), 4000); };
+  let peer = null, who = null;
+  setInterval(() => {
+    const u = window.Peer && Auth.user || null;
+    if (u === who && !peer?.destroyed) { if (peer?.disconnected) peer.reconnect(); return; }
+    peer?.destroy(); peer = null; who = u;
+    if (!u) return;
+    peer = new Peer(gid(u));
+    peer.on('error', () => {});
+    peer.on('connection', c => c.on('data', d => {
+      const n = Math.floor(Number(d?.gift));
+      if (!(n > 0 && n <= MAXG) || Auth.user !== u) return;
+      Shop.change(add(n)); c.send({ ok: true }); SFX.play('coin'); toast(n.toLocaleString() + ' 골드를 받았어요');
+    }));
+  }, 3000);
+  window.giveGold = (name, amount, say) => {
+    const u = name.trim().normalize('NFC'), n = Math.floor(Number(amount));
+    if (!u || !(n > 0 && n <= MAXG)) return say('아이디와 금액(1~1조)을 확인해 주세요.');
+    const done = where => say(u + '님에게 ' + n.toLocaleString() + ' 골드 지급 완료' + where);
+    const local = () => { const a = Auth.get(u); if (!a) return false; a.shop = Shop.clean(a.shop); add(n)(a.shop); Auth.put(a); done(' (이 기기 계정)'); return true; };
+    if (Auth.user?.toLowerCase() === u.toLowerCase()) { Shop.change(add(n)); return done(''); }
+    const fail = () => local() || say('상대가 접속 중이 아니라서 못 보냈어요.');
+    if (!window.Peer) return fail();
+    say('보내는 중…');
+    const p = new Peer(); let over = false;
+    const end = ok => { if (over) return; over = true; clearTimeout(t); p.destroy(); ok ? done('') : fail(); };
+    const t = setTimeout(() => end(false), 8000);
+    p.on('error', () => end(false));
+    p.on('open', () => { const c = p.connect(gid(u)); c.on('open', () => c.send({ gift: n })); c.on('data', d => end(!!d?.ok)); });
+  };
+})();
+</script>
 <script>addEventListener('pointerdown', () => Net.tap(), true);</script>
 <!-- AI 모드 시작 (임시): 뺄 때는 여기부터 "AI 모드 끝"까지 지우면 됨 -->
 <script>
@@ -8682,6 +8720,12 @@ window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.
       el.querySelector(sel).onclick = () => { Net.abil.on = abil; start(role); };
     el.querySelector('#aiGold').onclick = () => { Shop.change(d => { d.gold += 99999; }); SFX.unlock(); SFX.play('coin'); };
     el.querySelector('#aiAll').onclick = e => { Shop.change(d => { for (const l of LOOKS) d.owned[l.id] = 1; }); SFX.unlock(); SFX.play('coin'); e.target.textContent = '모든 검 획득!'; };
+    const g = document.createElement('div');
+    g.style.cssText = 'grid-column:1/-1;display:flex;flex-direction:column;gap:8px';
+    g.innerHTML = '<input id="giftId" placeholder="받을 사람 아이디" maxlength="12" autocomplete="off"><input id="giftAmt" type="number" inputmode="numeric" min="1" placeholder="지급할 골드"><button id="giftGo">골드 지급</button><div id="giftMsg"></div>';
+    g.querySelectorAll('input').forEach(i => { i.style.cssText = 'padding:10px;font-size:16px;border-radius:8px;user-select:text'; i.onkeydown = i.onkeyup = e => e.stopPropagation(); });
+    el.querySelector('#aiX').before(g);
+    g.querySelector('#giftGo').onclick = () => giveGold(g.querySelector('#giftId').value, g.querySelector('#giftAmt').value, t => { g.querySelector('#giftMsg').textContent = t; });
     el.querySelector('#aiX').onclick = () => { Net.drop(); Net.box(''); toTitle(); };
     Shop.lobby(el);
   };
